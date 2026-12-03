@@ -148,6 +148,8 @@ if ($aktion === 'speichern' && $methode === 'POST') {
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $z) $ergebnis[$z['tag']] = (int)$z['anzahl'];
     echo json_encode((object)$ergebnis);
 
+} elseif ($aktion === 'node') {
+    echo json_encode(['node' => gethostname()]);
 } elseif ($aktion === 'raeume' && $methode === 'GET') {
     echo json_encode($db->query("SELECT name FROM raeume ORDER BY name COLLATE NOCASE")->fetchAll(PDO::FETCH_COLUMN));
 

@@ -371,6 +371,7 @@
   <div class="side-foot">
     <div class="row"><span class="dot" id="sideDot"></span><span id="sideStatus">Messung inaktiv</span></div>
     <span id="sideInfo">Bereit zum Start</span>
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">Läuft auf: <b id="nodeName" style="color:var(--text)">…</b></div>
   </div>
 </aside>
 
@@ -1122,6 +1123,7 @@ async function postJson(url, body) {
   return d;
 }
 async function ladeRaeume() {
+  fetch('api.php?aktion=node').then(r=>r.json()).then(d=>{ document.getElementById('nodeName').textContent=d.node; }).catch(()=>{});
   try { raeume = await (await fetch('api.php?aktion=raeume')).json(); }
   catch { raeume = []; toast('Räume konnten nicht geladen werden – läuft Apache?', true); }
   let gemerkt = ''; try { gemerkt = localStorage.getItem('raum') || ''; } catch {}
