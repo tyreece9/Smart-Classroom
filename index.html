@@ -279,6 +279,23 @@
   .tab-box table { width: 100%; border-collapse: collapse; font-size: 14px; }
   .tab-box th { position: sticky; top: 0; background: #141b33; text-align: left; padding: 12px 16px; font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); z-index: 1; }
   .tab-box td { padding: 10px 16px; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  .sess { border-top: 1px solid var(--border); }
+  .sess:first-child { border-top: 0; }
+  .sess-kopf { display: grid; grid-template-columns: 14px minmax(110px, 1fr) minmax(190px, 1.6fr) repeat(3, minmax(64px, .6fr)) 20px; gap: 14px; align-items: center; padding: 14px 16px; cursor: pointer; transition: background .2s; }
+  .sess-kopf:hover { background: rgba(255,255,255,.05); }
+  .sess-kopf b { font-size: 15px; }
+  .sess-kopf small { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 2px; }
+  .sess-kopf .zeit { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sess-kopf small { white-space: nowrap; }
+  .sess-pfeil { width: 16px; height: 16px; color: var(--muted); transition: transform .25s; }
+  .sess.offen .sess-pfeil { transform: rotate(90deg); }
+  .sess.offen .sess-kopf { background: rgba(255,255,255,.04); }
+  .sess-inhalt { display: none; padding: 0 16px 16px; }
+  .sess.offen .sess-inhalt { display: block; }
+  .sess-tab { width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid var(--border); }
+  .sess-tab th { position: static; background: rgba(255,255,255,.04); padding: 8px 14px; }
+  .sess-tab td { padding: 6px 14px; }
+  @media (max-width: 900px) { .sess-kopf { grid-template-columns: 14px 1fr 1fr 20px; } .sess-kopf > :nth-child(n+4):nth-child(-n+6) { display: none; } }
   .tab-box tbody tr:hover td { background: rgba(255,255,255,.05); }
   .tab-leer { display: none; place-items: center; text-align: center; color: var(--muted); padding: 50px 0; }
   @media (max-width: 900px) { .daten-grid { grid-template-columns: 1fr; } }
@@ -549,10 +566,7 @@
         </div>
         <div class="karte flach">
           <div class="tab-box" id="datTabelleBox">
-            <table>
-              <thead><tr><th>Uhrzeit</th><th>Raum</th><th>Lärm</th><th>Helligkeit</th></tr></thead>
-              <tbody id="datKoerper"></tbody>
-            </table>
+            <div id="datSessions"></div>
           </div>
           <div class="tab-leer" id="datLeer"><div><b style="font-size:17px;color:var(--text)">Keine Messungen an diesem Tag</b><br>Tage mit Daten sind im Kalender markiert.</div></div>
         </div>
@@ -1277,11 +1291,77 @@ async function ladeTag(leise = false) {
     $('dLaermSpitze').textContent = 'Spitze: ' + Math.max(...tagDaten.map(d => Number(d.laerm_wert))).toFixed(0);
     $('dHell').textContent = avg('helligkeit_wert').toFixed(0) + '%';
   } else { ['dZeit', 'dLaerm', 'dHell'].forEach(i => $(i).textContent = '–'); $('dLaermSpitze').textContent = ''; }
-  $('datKoerper').innerHTML = tagDaten.map(d =>
-    `<tr><td>${d.zeitstempel.slice(11)}</td><td>${esc(d.raum)}</td>` +
-    `<td><span class="pkt ${d.status_laerm}"></span>${Number(d.laerm_wert).toFixed(1)}</td>` +
-    `<td><span class="pkt ${d.status_helligkeit}"></span>${Number(d.helligkeit_wert).toFixed(1)} %</td></tr>`).join('');
+  zeichneSessions();
 }
+
+// Eine Session = eine zusammenhängende Messung (gleicher Raum, keine Pause > 60 s)
+const SESSION_LUECKE_MS = 60000;
+let offeneSessions = new Set();
+function baueSessions(daten) {
+  const liste = []; let akt = null, letzte = 0;
+  for (const d of daten) {
+    const t = new Date(d.zeitstempel.replace(' ', 'T')).getTime();
+    if (!akt || d.raum !== akt.raum || t - letzte > SESSION_LUECKE_MS) { akt = { raum: d.raum, zeilen: [] }; liste.push(akt); }
+    akt.zeilen.push(d); letzte = t;
+  }
+  return liste;
+}
+function dauerText(sek) {
+  if (sek < 60) return sek + ' s';
+  const m = Math.floor(sek / 60), s = sek % 60;
+  return m + ' Min' + (s ? ' ' + s + ' s' : '');
+}
+function schlimmster(zeilen) {
+  const rang = { gruen: 0, gelb: 1, rot: 2 }; let w = 'gruen';
+  for (const d of zeilen) for (const s of [d.status_laerm, d.status_helligkeit]) if ((rang[s] || 0) > rang[w]) w = s;
+  return w;
+}
+function sessionZeilen(s) {
+  return '<table class="sess-tab"><thead><tr><th>Uhrzeit</th><th>Lärm</th><th>Helligkeit</th></tr></thead><tbody>' +
+    s.zeilen.map(d =>
+      `<tr><td>${d.zeitstempel.slice(11)}</td>` +
+      `<td><span class="pkt ${d.status_laerm}"></span>${Number(d.laerm_wert).toFixed(1)}</td>` +
+      `<td><span class="pkt ${d.status_helligkeit}"></span>${Number(d.helligkeit_wert).toFixed(1)} %</td></tr>`).join('') +
+    '</tbody></table>';
+}
+let letzteSessionSig = '';
+function zeichneSessions() {
+  const sig = gewTag + '|' + datRaum + '|' + tagDaten.length + '|' + (tagDaten.length ? tagDaten[tagDaten.length - 1].zeitstempel : '');
+  if (sig === letzteSessionSig) return;   // nichts Neues -> nicht neu aufbauen (Scrollposition bleibt)
+  letzteSessionSig = sig;
+  const sessions = baueSessions(tagDaten);
+  const box = $('datSessions');
+  const scroller = $('datTabelleBox'), scrollOben = scroller.scrollTop;
+  box.innerHTML = sessions.map((s, i) => {
+    const z = s.zeilen, n = z.length, key = z[0].zeitstempel;
+    const von = z[0].zeitstempel.slice(11), bis = z[n - 1].zeitstempel.slice(11);
+    const sek = Math.round((new Date(z[n - 1].zeitstempel.replace(' ', 'T')) - new Date(z[0].zeitstempel.replace(' ', 'T'))) / 1000);
+    const ml = z.reduce((a, d) => a + Number(d.laerm_wert), 0) / n;
+    const mh = z.reduce((a, d) => a + Number(d.helligkeit_wert), 0) / n;
+    const offen = offeneSessions.has(key) || (sessions.length === 1);
+    return `<div class="sess${offen ? ' offen' : ''}" data-key="${esc(key)}" data-idx="${i}">
+      <div class="sess-kopf">
+        <span class="pkt ${schlimmster(z)}"></span>
+        <div><small>Session ${i + 1}</small><b>${esc(s.raum)}</b></div>
+        <div class="zeit"><small>${dauerText(sek)} · ${n} Werte</small><b>${von} – ${bis}</b></div>
+        <div><small>Ø Lärm</small><b>${ml.toFixed(0)}</b></div>
+        <div><small>Ø Hell.</small><b>${mh.toFixed(0)} %</b></div>
+        <div><small>Spitze</small><b>${Math.max(...z.map(d => Number(d.laerm_wert))).toFixed(0)}</b></div>
+        <svg class="sess-pfeil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      </div>
+      <div class="sess-inhalt">${offen ? sessionZeilen(s) : ''}</div>
+    </div>`;
+  }).reverse().join('');   // neueste Session zuerst
+  box._sessions = sessions;
+  scroller.scrollTop = scrollOben;
+}
+$('datSessions').addEventListener('click', e => {
+  const kopf = e.target.closest('.sess-kopf'); if (!kopf) return;
+  const el = kopf.parentElement, key = el.dataset.key, inhalt = el.querySelector('.sess-inhalt');
+  const offen = el.classList.toggle('offen');
+  if (offen) { offeneSessions.add(key); if (!inhalt.innerHTML) inhalt.innerHTML = sessionZeilen($('datSessions')._sessions[el.dataset.idx]); }
+  else offeneSessions.delete(key);
+});
 $('kalZurueck').addEventListener('click', () => { kalMonat.setMonth(kalMonat.getMonth() - 1); ladeKalender(); });
 $('kalVor').addEventListener('click', () => { kalMonat.setMonth(kalMonat.getMonth() + 1); ladeKalender(); });
 $('kalHeute').addEventListener('click', () => { kalMonat = new Date(); kalMonat.setDate(1); gewTag = fmtTag(new Date()); ladeKalender(); ladeTag(); });
