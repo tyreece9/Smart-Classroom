@@ -452,7 +452,7 @@
       </div>
       <div class="hinweis">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-        <span>Mikrofon und Kamera werden erst nach Klick auf „Messung starten“ aktiviert. Das Kamerabild wird nie gespeichert, nur ein Helligkeitswert. Gespeichert wird alle 5 Sekunden ein Durchschnitt.</span>
+        <span>Mikrofon und Kamera werden erst nach Klick auf „Messung starten“ aktiviert. Das Kamerabild wird nie gespeichert, nur ein Helligkeitswert. Gespeichert wird jede Sekunde ein Durchschnitt.</span>
       </div>
     </div>
 
@@ -613,7 +613,7 @@
       <div class="slide">
         <div class="slide-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></div>
         <h2>Sehen</h2>
-        <p>Die Webcam liefert nur einen Helligkeitswert über ein unsichtbares Canvas. Das Kamerabild wird weder angezeigt noch gespeichert.</p>
+        <p>Die Webcam liefert einen Helligkeitswert. Das Kamerabild siehst du nur als Live-Vorschau, es wird nie aufgenommen oder gespeichert.</p>
       </div>
       <div class="slide">
         <div class="ampel-demo"><i></i><i></i><i></i></div>
@@ -633,7 +633,7 @@
 <canvas id="pixel" width="32" height="24" style="display:none"></canvas>
 
 <script>
-const INTERVALL_MS = 5000;
+const INTERVALL_MS = 1000;   // jede Sekunde ein Durchschnitt speichern
 const STANDARD = { laerm_gelb: 40, laerm_rot: 70, hell_gelb_unter: 40, hell_rot_unter: 25 };
 const TEXT_LAERM = { gruen: 'Ruhig', gelb: 'Erhöht', rot: 'Zu laut' };
 const TEXT_HELL  = { gruen: 'Optimal', gelb: 'Grenzwertig', rot: 'Zu dunkel' };
@@ -650,9 +650,18 @@ let chart = null, aktBereich = '10min';
 const $ = id => document.getElementById(id);
 
 // ---------- Toast ----------
+let toastTimer = null;
 function toast(text, fehler = false) {
   const t = $('toast'); t.textContent = text; t.className = 'zeigen' + (fehler ? ' fehler' : '');
-  setTimeout(() => t.className = '', 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = '', 2600);
+}
+// JSON laden und HTTP-Fehler der API ({"fehler": ...}) als Exception werfen
+async function holeJson(url) {
+  const r = await fetch(url);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d && d.fehler || 'Fehler');
+  return d;
 }
 
 // ---------- Navigation (mit Slide-Effekt) ----------
@@ -699,8 +708,7 @@ function setAmpel(id, status) {
 function setChip(id, status, text) { const c = $(id); c.className = 'chip ' + (status || ''); c.textContent = text; }
 
 // ---------- Zonenleiste ----------
-function zeichneZonen(id, art, marker) {
-  const e = einstellungen;
+function zeichneZonen(id, art, marker, e = einstellungen) {
   let teile;
   if (art === 'laerm') teile = [['gruen', e.laerm_gelb], ['gelb', e.laerm_rot - e.laerm_gelb], ['rot', 100 - e.laerm_rot]];
   else teile = [['rot', e.hell_rot_unter], ['gelb', e.hell_gelb_unter - e.hell_rot_unter], ['gruen', 100 - e.hell_gelb_unter]];
@@ -759,7 +767,7 @@ function zeichneHellBalken() {
   const g = hb.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
   const gap = 3, bw = (w - gap * (BALKEN - 1)) / BALKEN, daten = verlauf.slice(-BALKEN);
   for (let i = 0; i < BALKEN; i++) {
-    const idx = i - (BALKEN - daten.length), aktiv = idx >= 0;
+    const idx = i - (BALKEN - daten.length), aktiv = idx >= 0 && daten[idx].h !== null;
     const v = aktiv ? daten[idx].h / 100 : 0.06;
     const bh = Math.max(3, v * h), x = i * (bw + gap), y = (h - bh) / 2;
     g.globalAlpha = aktiv ? 0.95 : 0.3;
@@ -839,8 +847,10 @@ let gesehen = false; try { gesehen = !!localStorage.getItem('introGesehen'); } c
 if (!gesehen) oeffneIntro(); else gehZu(0);
 
 // ---------- Status ----------
-const statusLaerm = w => w >= einstellungen.laerm_rot ? 'rot' : (w >= einstellungen.laerm_gelb ? 'gelb' : 'gruen');
-const statusHell  = w => w < einstellungen.hell_rot_unter ? 'rot' : (w < einstellungen.hell_gelb_unter ? 'gelb' : 'gruen');
+// Live-Status nutzt nur gespeicherte Grenzwerte (wie der Server), nicht ungespeicherte Slider-Werte
+let gueltig = { ...STANDARD };
+const statusLaerm = w => w >= gueltig.laerm_rot ? 'rot' : (w >= gueltig.laerm_gelb ? 'gelb' : 'gruen');
+const statusHell  = w => w < gueltig.hell_rot_unter ? 'rot' : (w < gueltig.hell_gelb_unter ? 'gelb' : 'gruen');
 
 // ---------- Verlauf (Sparkline) ----------
 function zeichneVerlauf() {
@@ -864,11 +874,12 @@ function zeichneVerlauf() {
   g.textAlign = 'right'; g.fillText('jetzt', w, h - 5);
   // Rot-Grenze für den Lärm
   g.setLineDash([5, 5]); g.strokeStyle = 'rgba(255,93,108,.45)'; g.lineWidth = 1;
-  g.beginPath(); g.moveTo(L, yOf(einstellungen.laerm_rot)); g.lineTo(w, yOf(einstellungen.laerm_rot)); g.stroke(); g.setLineDash([]);
+  g.beginPath(); g.moveTo(L, yOf(gueltig.laerm_rot)); g.lineTo(w, yOf(gueltig.laerm_rot)); g.stroke(); g.setLineDash([]);
   if (verlauf.length < 2) return;
   const linie = (key, farbe) => {
     const stepX = pw / 119;
-    const pts = verlauf.map((v, i) => [w - (verlauf.length - 1 - i) * stepX, yOf(v[key])]);
+    const pts = verlauf.map((v, i) => v[key] === null ? null : [w - (verlauf.length - 1 - i) * stepX, yOf(v[key])]).filter(Boolean);
+    if (pts.length < 2) return;   // z. B. Helligkeit ohne Kamera
     const grad = g.createLinearGradient(0, T, 0, T + ph);
     grad.addColorStop(0, farbe + '55'); grad.addColorStop(1, farbe + '00');
     g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
@@ -941,7 +952,7 @@ function messSchritt() {
     if (h < 0.5) { if (!dunkelSeit) dunkelSeit = Date.now(); if (Date.now() - dunkelSeit > 6000) kameraHinweis('Das Kamerabild ist schwarz. Abdeckung oder Datenschutz-Schalter der Webcam prüfen.', true); }
     else { dunkelSeit = 0; kameraHinweis(); }
   }
-  verlauf.push({ l, h: h === null ? 0 : h }); if (verlauf.length > 120) verlauf.shift();
+  verlauf.push({ l, h }); if (verlauf.length > 120) verlauf.shift();
 
   const sl = statusLaerm(l), sh = h === null ? null : statusHell(h);
   setGauge($('gaugeLaerm'), l, sl, l.toFixed(0), 'von 100');
@@ -980,7 +991,7 @@ async function speichereDurchschnitt() {
 function setLaeuft(an) {
   $('sideDot').className = 'dot' + (an ? ' live' : '');
   $('sideStatus').textContent = an ? 'Messung läuft' : 'Messung inaktiv';
-  $('sideInfo').textContent = an ? 'Speichert alle 5 s · ' + aktRaum : 'Bereit zum Start';
+  $('sideInfo').textContent = an ? 'Speichert jede Sekunde · ' + aktRaum : 'Bereit zum Start';
   $('btnText').textContent = an ? 'Messung stoppen' : 'Messung starten';
   $('btnIcon').innerHTML = an ? '<rect x="6" y="6" width="12" height="12" rx="2"/>' : '<path d="M8 5v14l11-7z"/>';
   $('startStopp').classList.toggle('stopp', an);
@@ -1009,6 +1020,7 @@ async function starteMessung() {
 
   stream = audioStream; kameraStream = videoStream;
   audioCtx = new AudioContext(); analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
+  try { await audioCtx.resume(); } catch {}   // manche Browser starten den Context sonst "suspended" (Pegel bleibt 0)
   audioCtx.createMediaStreamSource(audioStream).connect(analyser);
 
   const box = $('kameraBox'), vid = $('video');
@@ -1038,6 +1050,7 @@ async function starteMessung() {
   setLaeuft(true);
 }
 function stoppeMessung() {
+  speichereDurchschnitt();   // letzte, noch nicht gespeicherte Sekunden sichern
   clearInterval(anzeigeTimer); clearInterval(messTimer); clearInterval(zeitTimer);
   if (stream) stream.getTracks().forEach(t => t.stop());
   if (kameraStream) kameraStream.getTracks().forEach(t => t.stop());   // Kamera-LED geht aus
@@ -1049,7 +1062,13 @@ function stoppeMessung() {
   letzteL = 0; rotSeit = 0; $('orb').style.background = 'var(--accent)';
   document.querySelectorAll('.karte.alarm').forEach(k => k.classList.remove('alarm'));
 }
-$('startStopp').addEventListener('click', () => stream ? stoppeMessung() : starteMessung());
+let startLaeuft = false;   // verhindert doppelten Start während die Berechtigungs-Abfrage offen ist
+$('startStopp').addEventListener('click', async () => {
+  if (startLaeuft) return;
+  if (stream) return stoppeMessung();
+  startLaeuft = true;
+  try { await starteMessung(); } finally { startLaeuft = false; }
+});
 
 // ---------- Statistik ----------
 document.querySelectorAll('#pills button').forEach(b => b.addEventListener('click', () => {
@@ -1069,10 +1088,11 @@ function baueLegende() {
     box.appendChild(b);
   });
 }
-async function ladeStatistik() {
+async function ladeStatistik(leise = false) {
   let daten = [];
-  try { daten = await (await fetch('api.php?aktion=daten&bereich=' + aktBereich + '&raum=' + encodeURIComponent(statRaum))).json(); }
-  catch { toast('Daten konnten nicht geladen werden', true); }
+  try { daten = await holeJson('api.php?aktion=daten&bereich=' + aktBereich + '&raum=' + encodeURIComponent(statRaum)); }
+  catch { daten = []; if (!leise) toast('Daten konnten nicht geladen werden', true); }
+  if (!Array.isArray(daten)) daten = [];
   letzteDaten = daten;
   const n = daten.length;
   $('leer').classList.toggle('zeigen', n === 0);
@@ -1083,6 +1103,16 @@ async function ladeStatistik() {
   $('aRot').textContent = n ? daten.filter(d => d.status_laerm === 'rot').length : '–';
   $('aAnzahl').textContent = n || '–';
 
+  if (typeof Chart === 'undefined') { if (!leise) toast('Diagramm-Bibliothek (Chart.js) konnte nicht geladen werden – kein Internet?', true); return; }
+  // Automatische Aktualisierung: vorhandenes Diagramm nur mit neuen Daten füllen (kein Flackern)
+  if (chart && leise) {
+    chart.data.labels = daten.map(d => d.zeitstempel.substring(11, 19));
+    chart.data.datasets[0].data = daten.map(d => d.laerm_wert);
+    chart.data.datasets[1].data = daten.map(d => d.helligkeit_wert);
+    chart.data.datasets[2].data = daten.map(() => gueltig.laerm_rot);
+    chart.update('none');
+    return;
+  }
   if (chart) chart.destroy();
   Chart.defaults.color = '#8b95b0'; Chart.defaults.font.family = 'Inter, Segoe UI, system-ui, sans-serif';
   const verlaufFarbe = (hex) => ctx => {
@@ -1098,7 +1128,7 @@ async function ladeStatistik() {
       datasets: [
         { label: 'Lärm', data: daten.map(d => d.laerm_wert), borderColor: '#ff5d6c', backgroundColor: verlaufFarbe('#ff5d6c'), fill: true, tension: .35, pointRadius: 0, borderWidth: 2.5 },
         { label: 'Helligkeit', data: daten.map(d => d.helligkeit_wert), borderColor: '#ffc857', backgroundColor: verlaufFarbe('#ffc857'), fill: true, tension: .35, pointRadius: 0, borderWidth: 2.5 },
-        konst(einstellungen.laerm_rot, '#ff5d6c', 'Lärm-Grenze (rot)')
+        konst(gueltig.laerm_rot, '#ff5d6c', 'Lärm-Grenze (rot)')
       ]
     },
     options: {
@@ -1124,8 +1154,9 @@ async function postJson(url, body) {
 }
 async function ladeRaeume() {
   fetch('api.php?aktion=node').then(r=>r.json()).then(d=>{ document.getElementById('nodeName').textContent=d.node; }).catch(()=>{});
-  try { raeume = await (await fetch('api.php?aktion=raeume')).json(); }
+  try { raeume = await holeJson('api.php?aktion=raeume'); }
   catch { raeume = []; toast('Räume konnten nicht geladen werden – läuft Apache?', true); }
+  if (!Array.isArray(raeume)) raeume = [];
   let gemerkt = ''; try { gemerkt = localStorage.getItem('raum') || ''; } catch {}
   if (!aktRaum) aktRaum = [gemerkt, ...raeume].find(r => r && r.startsWith('Raum ')) || '';
   if (statRaum !== 'alle' && !raeume.includes(statRaum)) statRaum = 'alle';
@@ -1148,7 +1179,7 @@ function zeigeRaeume() {
     x.addEventListener('click', () => loescheRaum(r));
     chip.append(t, x); liste.appendChild(chip);
   });
-  if (stream) $('sideInfo').textContent = 'Speichert alle 5 s · ' + aktRaum;
+  if (stream) $('sideInfo').textContent = 'Speichert jede Sekunde · ' + aktRaum;
 }
 async function loescheRaum(name) {
   if (!confirm(`„${name}“ löschen? Die gespeicherten Messwerte bleiben erhalten.`)) return;
@@ -1170,7 +1201,7 @@ function uebernimmRaum() {
   if (stream) speichereDurchschnitt();   // offene Werte noch dem alten Raum zuordnen
   aktRaum = neu;
   try { localStorage.setItem('raum', aktRaum); } catch {}
-  if (stream) $('sideInfo').textContent = 'Speichert alle 5 s · ' + aktRaum;
+  if (stream) $('sideInfo').textContent = 'Speichert jede Sekunde · ' + aktRaum;
 }
 $('raumEingabe').addEventListener('change', () => { uebernimmRaum(); $('raumEingabe').value = aktRaum.replace(/^Raum\s+/, ''); });
 $('raumEingabe').addEventListener('keydown', e => { if (e.key === 'Enter') $('raumEingabe').blur(); });
@@ -1187,7 +1218,7 @@ $('csvBtn').addEventListener('click', () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   const raumName = statRaum === 'alle' ? 'alle-raeume' : statRaum.replace(/[^\wäöüÄÖÜß-]+/g, '_');
-  a.download = `smart-classroom_${raumName}_${aktBereich}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `smart-classroom_${raumName}_${aktBereich}_${fmtTag(new Date())}.csv`;   // lokales Datum statt UTC
   a.click(); URL.revokeObjectURL(a.href);
   toast(letzteDaten.length + ' Messwerte exportiert ✓');
 });
@@ -1205,7 +1236,7 @@ function oeffneDaten() {
 }
 async function ladeKalender() {
   const monat = fmtTag(kalMonat).slice(0, 7);
-  try { tageMitDaten = await (await fetch('api.php?aktion=tage&monat=' + monat + '&raum=' + encodeURIComponent(datRaum))).json(); }
+  try { tageMitDaten = await holeJson('api.php?aktion=tage&monat=' + monat + '&raum=' + encodeURIComponent(datRaum)); }
   catch { tageMitDaten = {}; }
   zeichneKalender();
 }
@@ -1229,11 +1260,12 @@ function zeichneKalender() {
     raster.appendChild(b);
   }
 }
-async function ladeTag() {
+async function ladeTag(leise = false) {
   if (!gewTag) return;
   $('datTitel').textContent = new Date(gewTag + 'T00:00:00').toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  try { tagDaten = await (await fetch('api.php?aktion=daten&tag=' + gewTag + '&raum=' + encodeURIComponent(datRaum))).json(); }
-  catch { tagDaten = []; toast('Daten konnten nicht geladen werden', true); }
+  try { tagDaten = await holeJson('api.php?aktion=daten&tag=' + gewTag + '&raum=' + encodeURIComponent(datRaum)); }
+  catch { tagDaten = []; if (!leise) toast('Daten konnten nicht geladen werden', true); }
+  if (!Array.isArray(tagDaten)) tagDaten = [];
   const n = tagDaten.length;
   $('datTabelleBox').style.display = n ? 'block' : 'none';
   $('datLeer').style.display = n ? 'none' : 'grid';
@@ -1272,11 +1304,14 @@ const felder = ['laerm_gelb', 'laerm_rot', 'hell_gelb_unter', 'hell_rot_unter'];
 function felderAnzeigen() {
   felder.forEach(f => { $(f).value = einstellungen[f]; $('o_' + f).textContent = einstellungen[f] + (f.startsWith('hell') ? ' %' : ''); });
   zeichneZonen('vorschauLaerm', 'laerm'); zeichneZonen('vorschauHell', 'hell');
-  zeichneZonen('zonenLaerm', 'laerm', true); zeichneZonen('zonenHell', 'hell', true);
+}
+function liveZonen() {   // Live-Ansicht zeigt die gespeicherten Grenzwerte
+  zeichneZonen('zonenLaerm', 'laerm', true, gueltig); zeichneZonen('zonenHell', 'hell', true, gueltig);
 }
 async function ladeEinstellungen() {
-  try { einstellungen = await (await fetch('api.php?aktion=einstellungen')).json(); } catch { einstellungen = { ...STANDARD }; }
-  felderAnzeigen();
+  try { einstellungen = { ...STANDARD, ...(await holeJson('api.php?aktion=einstellungen')) }; } catch { einstellungen = { ...STANDARD }; }
+  gueltig = { ...einstellungen };
+  felderAnzeigen(); liveZonen();
 }
 felder.forEach(f => $(f).addEventListener('input', () => {
   einstellungen[f] = Number($(f).value); felderAnzeigen();
@@ -1288,9 +1323,11 @@ $('speichern').addEventListener('click', async () => {
   if (e.hell_rot_unter >= e.hell_gelb_unter) return toast('Helligkeit: Rot muss unter Gelb liegen', true);
   try {
     const r = await fetch('api.php?aktion=einstellungen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(e) });
-    if (!r.ok) throw new Error();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.fehler || 'Speichern fehlgeschlagen');
+    gueltig = { ...e }; liveZonen(); zeichneVerlauf();
     toast('Einstellungen gespeichert ✓');
-  } catch { toast('Speichern fehlgeschlagen', true); }
+  } catch (err) { toast(err.message || 'Speichern fehlgeschlagen', true); }
 });
 
 // ---------- Eigenes Dropdown (ersetzt das hässliche Standard-Menü) ----------
@@ -1339,6 +1376,13 @@ setGauge($('gaugeLaerm'), 0, '', '–', 'von 100'); setGauge($('gaugeHell'), 0, 
 ladeEinstellungen().then(zeichneVerlauf);
 ladeRaeume();
 window.addEventListener('resize', zeichneVerlauf);
+
+// Automatische Aktualisierung: neue Messwerte erscheinen ohne Neuladen in Statistik und Messdaten
+setInterval(() => {
+  if (document.hidden) return;
+  if (aktuelleAnsicht === 'statistik') ladeStatistik(true);
+  if (aktuelleAnsicht === 'daten' && gewTag === fmtTag(new Date())) { ladeTag(true); ladeKalender(); }
+}, 2000);
 </script>
 </body>
 </html>

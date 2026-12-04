@@ -179,13 +179,18 @@ if ($aktion === 'speichern' && $methode === 'POST') {
 } elseif ($aktion === 'einstellungen' && $methode === 'POST') {
     $in = json_decode(file_get_contents('php://input'), true);
     if (!is_array($in)) fehler('Ungültige Daten');
-    $st = $db->prepare("INSERT OR REPLACE INTO einstellungen (schluessel, wert) VALUES (?, ?)");
+    // Erst alle Werte prüfen, dann zusammen mit den bestehenden auf sinnvolle Reihenfolge testen
+    $neu = holeEinstellungen($db, $standard);
     foreach ($standard as $schluessel => $_) {
         if (!isset($in[$schluessel])) continue;
         $w = filter_var($in[$schluessel], FILTER_VALIDATE_FLOAT);
         if ($w === false || $w < 0 || $w > 100) fehler("Ungültiger Wert für $schluessel");
-        $st->execute([$schluessel, $w]);
+        $neu[$schluessel] = $w;
     }
+    if ($neu['laerm_gelb'] >= $neu['laerm_rot']) fehler('Lärm: Gelb muss unter Rot liegen');
+    if ($neu['hell_rot_unter'] >= $neu['hell_gelb_unter']) fehler('Helligkeit: Rot muss unter Gelb liegen');
+    $st = $db->prepare("INSERT OR REPLACE INTO einstellungen (schluessel, wert) VALUES (?, ?)");
+    foreach ($neu as $schluessel => $w) $st->execute([$schluessel, $w]);
     echo json_encode(['ok' => true]);
 
 } else {
